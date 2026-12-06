@@ -400,6 +400,9 @@ class PythonMetricVisitor(ast.NodeVisitor):
         Time Complexity: O(m) where m is the number of nodes in the function
         """
         func_name = node.name
+        if self._is_method(node):
+            # Nombre calificado (Clase.metodo) para evitar colisiones entre clases
+            func_name = f"{node.parent.name}.{node.name}"
         # Calculate function line count
         start_line = node.lineno
         end_line = max(node.lineno, self._get_last_line(node))
@@ -413,22 +416,29 @@ class PythonMetricVisitor(ast.NodeVisitor):
             
         # Calculate function complexity - O(m)
         complexity = 1  # Base complexity
-        
-        # Count branches to calculate McCabe complexity
-        for subnode in ast.walk(node):  # O(m)
-            if isinstance(subnode, (ast.If, ast.For, ast.While, ast.IfExp)):
+        # Se recorren solo los nodos propios de la función (sin descender en funciones,
+        # clases o lambdas anidadas) para no contar dos veces sus decisiones.
+        for subnode in self._own_nodes(node):
+            if isinstance(subnode, (ast.If, ast.IfExp)):
                 complexity += 1
                 if isinstance(subnode, ast.If):
                     self.if_count += 1
-                elif isinstance(subnode, ast.For):
-                    self.for_count += 1
-                elif isinstance(subnode, ast.While):
-                    self.while_count += 1
-            
-            # Count boolean operations
+            elif isinstance(subnode, (ast.For, ast.AsyncFor)):
+                complexity += 1 + bool(subnode.orelse)
+                self.for_count += 1
+            elif isinstance(subnode, ast.While):
+                complexity += 1 + bool(subnode.orelse)
+                self.while_count += 1
+            elif isinstance(subnode, ast.Try):
+                complexity += len(subnode.handlers) + bool(subnode.orelse)
+            elif isinstance(subnode, ast.comprehension):
+                complexity += 1 + len(subnode.ifs)
             elif isinstance(subnode, ast.BoolOp):
                 complexity += len(subnode.values) - 1
-        
+            elif isinstance(subnode, ast.Assert):
+                complexity += 1
+            elif hasattr(ast, "match_case") and isinstance(subnode, ast.match_case):
+                complexity += 1
         self.complexity[func_name] = complexity
         
         # Check if this is a method or function - O(1)
@@ -487,6 +497,16 @@ class PythonMetricVisitor(ast.NodeVisitor):
                 max_line = max(max_line, self._get_last_line(child_node))
         return max_line
     
+    def _own_nodes(self, node):
+        """Itera los nodos del cuerpo de una función sin entrar en definiciones anidadas."""
+        stack = list(ast.iter_child_nodes(node))
+        while stack:
+            child = stack.pop()
+            yield child
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            stack.extend(ast.iter_child_nodes(child))
+
     def _is_method(self, node):
         """Check if a function definition is a method (inside a class).
         
@@ -528,6 +548,10 @@ def calculate_python_metrics(code: str) -> Dict[str, Any]:
     try:
         # AST parsing - O(n)
         tree = ast.parse(code)
+        # Se registra el nodo padre de cada nodo para distinguir métodos de funciones
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                child.parent = parent
         visitor = PythonMetricVisitor()
         
         # AST traversal - O(n)
@@ -622,7 +646,10 @@ def estimate_c_metrics(code: str) -> Dict[str, Any]:
     function_braces = 0
     
     # Function pattern - simplified version 
-    fn_pattern = re.compile(r'^\s*(?:static\s+)?(?:(?:unsigned|signed|struct|enum|const)\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^;]*\)\s*{')
+    fn_pattern = re.compile(r'^\s*(?:static\s+)?(?:(?:unsigned|signed|struct|enum|const)\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s+\**\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^;]*\)\s*{')
+    # Firma sin llave (estilo Allman): la llave de apertura está en la línea siguiente
+    fn_sig_pattern = re.compile(r'^\s*(?:static\s+)?(?:(?:unsigned|signed|struct|enum|const)\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s+\**\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^;]*\)\s*$')
+    pending_signature = None
     
     # Process each line - O(n)
     for i, line in enumerate(lines):
@@ -677,17 +704,23 @@ def estimate_c_metrics(code: str) -> Dict[str, Any]:
         # Try to detect function definitions - regex match is O(1) per line
         if not in_function:
             match = fn_pattern.match(line)
-            if match:
-                current_function = match.group(1)
+            name = match.group(1) if match else None
+            if not match and pending_signature and stripped.startswith("{"):
+                name = pending_signature
+            pending_signature = None
+            if name and name not in ("if", "for", "while", "switch"):
+                current_function = name
                 function_start_line = i + 1
                 in_function = True
-                function_braces = 1
+                function_braces = 0  # las llaves de esta línea se cuentan a continuación
                 metrics["function_count"] += 1
                 metrics["function_details"][current_function] = {
                     "start_line": function_start_line,
                     "complexity": 1  # Base complexity
                 }
-        
+            else:
+                sig = fn_sig_pattern.match(line)
+                pending_signature = sig.group(1) if sig else None
         # Track function complexity and end - O(1) operations
         if in_function:
             # Track braces to find function end
@@ -707,7 +740,9 @@ def estimate_c_metrics(code: str) -> Dict[str, Any]:
                 function_details["complexity"] += 1
             if re.search(r'\bcase\s+', line):
                 function_details["complexity"] += 1
-                
+            # Cada operador lógico && o || agrega una decisión (criterio de McCabe extendido)
+            function_details["complexity"] += len(re.findall(r'&&|\|\|', line))
+
             # Check if function ends
             if function_braces == 0:
                 in_function = False
@@ -1257,35 +1292,49 @@ def run_similarity_analysis(
                     f.write(code)
         
         try:
-            # --- CORRECCIÓN CLAVE ---
-            # Se elimina el parámetro 'display_t'. Dejamos que la librería nos
-            # devuelva TODOS los resultados y nosotros hacemos el filtrado en Python.
+            # display_t=0.0: copydetect aplica por defecto su propio umbral de
+            # visualización (33 %), que ocultaba los pares entre el umbral del
+            # sistema (25 %) y ese valor. El filtrado se hace aquí, en Python.
             detector = copydetect.CopyDetector(
-                test_dirs=[temp_dir], 
-                ref_dirs=[temp_dir], 
+                test_dirs=[temp_dir],
+                ref_dirs=[temp_dir],
                 extensions=list(file_extensions),
-                noise_t=noise_t, 
+                noise_t=noise_t,
                 guarantee_t=guarantee_t,
+                display_t=0.0,
                 silent=True
             )
             detector.run()
-            
-            # get_copied_code_list() ahora devolverá más resultados, que filtraremos a continuación.
-            for sim_test, sim_ref, test_path, ref_path, *_ in detector.get_copied_code_list():
-                id1 = int(os.path.splitext(os.path.basename(test_path))[0])
-                id2 = int(os.path.splitext(os.path.basename(ref_path))[0])
 
-                # La lógica anti-duplicados y anti-autocomparación sigue siendo crucial.
-                if id1 < id2:
-                    sim_percent = round(max(sim_test, sim_ref) * 100, 2)
-                    
-                    # Nuestro propio filtrado, más fiable.
-                    if sim_percent >= min_similarity_threshold:
-                        results.append({
-                            "entrega_id_1": id1,
-                            "entrega_id_2": id2,
-                            "similitud": sim_percent
-                        })
+            # Se recorre la matriz completa de similitud en lugar de
+            # get_copied_code_list(). Esa función conserva una sola orientación
+            # de cada par, que depende del orden (no determinista) en que
+            # copydetect lista los archivos; el filtro anterior "id1 < id2"
+            # descartaba entonces pares válidos, incluidas copias exactas, de
+            # forma distinta en cada ejecución. Aquí cada par no ordenado se
+            # normaliza como (menor id, mayor id) y se evalúa una sola vez.
+            ids_test = [int(os.path.splitext(os.path.basename(p))[0]) for p in detector.test_files]
+            ids_ref = [int(os.path.splitext(os.path.basename(p))[0]) for p in detector.ref_files]
+            similitud_por_par: Dict[Tuple[int, int], float] = {}
+            for i, id_a in enumerate(ids_test):
+                for j, id_b in enumerate(ids_ref):
+                    if id_a == id_b:
+                        continue  # autocomparación
+                    sim_test, sim_ref = detector.similarity_matrix[i, j]
+                    if sim_test < 0:
+                        continue  # par no comparado por copydetect
+                    par = (min(id_a, id_b), max(id_a, id_b))
+                    similitud_por_par[par] = max(similitud_por_par.get(par, 0.0),
+                                                 float(sim_test), float(sim_ref))
+
+            for (id1, id2), similitud in similitud_por_par.items():
+                sim_percent = round(similitud * 100, 2)
+                if sim_percent >= min_similarity_threshold:
+                    results.append({
+                        "entrega_id_1": id1,
+                        "entrega_id_2": id2,
+                        "similitud": sim_percent
+                    })
         except Exception as e:
             log.error("Fallo en copydetect: %s", e, exc_info=True)
 
