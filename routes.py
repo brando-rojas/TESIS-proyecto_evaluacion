@@ -1030,6 +1030,13 @@ def analizar_similitud_examen(examen_id):
         flash('No tienes acceso a este examen.', 'danger')
         return redirect(url_for('gestionar_examenes'))
 
+    # Respetar la configuración del examen: si el docente deshabilitó el análisis
+    # de similitud, no se ejecuta (antes el indicador se guardaba pero no se aplicaba).
+    config_examen = examen.configuracion_examen
+    if config_examen is not None and not config_examen.habilitar_similitud:
+        flash('El análisis de similitud está deshabilitado en la configuración de este examen.', 'warning')
+        return redirect(url_for('gestionar_examenes'))
+
     # Obtener las últimas entregas (lógica que ya tenías y es correcta)
     preguntas_ids = [p.id for p in examen.preguntas]
     if not preguntas_ids:

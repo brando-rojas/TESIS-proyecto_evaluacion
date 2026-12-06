@@ -52,6 +52,7 @@
                                         </button>
                                         <ul class="dropdown-menu dropdown-menu-end">
                                             <li><a class="dropdown-item" href="{{ url_for('editar_examen', examen_id=examen.id) }}"><i class="fas fa-edit fa-fw me-2"></i>Editar Examen</a></li>
+                                            {% if not examen.configuracion_examen or examen.configuracion_examen.habilitar_similitud %}
                                             <li><hr class="dropdown-divider"></li>
                                             <li>
                                                 <button class="dropdown-item analysis-btn" 
@@ -68,6 +69,7 @@
                                                 </button>
                                             </li>
                                             <li><a class="dropdown-item" href="{{ url_for('ver_similitud', examen_id=examen.id) }}"><i class="fas fa-search fa-fw me-2"></i>Ver Resultados Similitud</a></li>
+                                            {% endif %}
                                             <li><hr class="dropdown-divider"></li>
                                             <li>
                                                 <form action="{{ url_for('eliminar_examen', examen_id=examen.id) }}" method="POST" class="d-inline">

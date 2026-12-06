@@ -93,14 +93,12 @@ PYTHON_TEST_CASES = {
 # --- Casos de prueba para C ---
 C_TEST_CASES = {
     "caso_correcto_c": {
-        "descripcion": "Código C con formato que clang-format siempre detecta problemas",
+        "descripcion": "Código C con formato correcto según el estilo de Google",
         "codigo": (
             "#include <stdio.h>\n"
             "\n"
             "// Suma dos números enteros.\n"
-            "int suma(int a, int b) {\n"
-            "  return a + b;\n"
-            "}\n"
+            "int suma(int a, int b) { return a + b; }\n"
             "\n"
             "int main() {\n"
             "  int resultado = suma(5, 3);\n"
@@ -108,7 +106,7 @@ C_TEST_CASES = {
             "  return 0;\n"
             "}\n"
         ),
-        "expectativa": False  # Cambiado a False para reflejar el comportamiento real de clang-format
+        "expectativa": True  # Formato canónico de Google: debe pasar sin violaciones
     },
     "indentacion_inconsistente_c": {
         "descripcion": "Código C con indentación inconsistente",
